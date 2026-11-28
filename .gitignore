@@ -4,7 +4,7 @@ __pycache__/
 *.py[cod]
 *.pyd
 venv/
-.venv/
+.venv/9
 env/
 
 # Environment variables
