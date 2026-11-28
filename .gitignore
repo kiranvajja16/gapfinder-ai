@@ -9,7 +9,12 @@ env/
 
 # Environment variables
 .env
-.env.*
+*.db
+__pycache__/
+*.pyc
+venv/
+uploads/
+chroma_db/
 
 # Database
 *.db
@@ -33,3 +38,12 @@ frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Uploaded student documents
+backend/uploads/
+
+# Python cache
+__pycache__/
+*.pyc
+
+

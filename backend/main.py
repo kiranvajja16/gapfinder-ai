@@ -1,6 +1,11 @@
+import os
+import uuid
 
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import UploadFile, File,FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from ingestion import process_pdf
+from rag_engine import add_chunks_to_vector_db, answer_question
+from pydantic import BaseModel
 
 from database import Base, engine, get_db
 from models import User
@@ -107,3 +112,114 @@ def get_profile(
     current_user: User = Depends(get_current_user)
 ):
     return current_user
+
+
+
+UPLOAD_DIR = "uploads"
+
+
+@app.post("/documents/upload")
+async def upload_document(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user)
+):
+    # Accept PDF files only
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are allowed"
+        )
+
+    # Read uploaded file
+    content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded PDF is empty"
+        )
+
+    # Limit upload size to 15 MB
+    if len(content) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="PDF size must be less than 15 MB"
+        )
+
+    # Create a separate folder for each student
+    user_folder = os.path.join(UPLOAD_DIR, str(current_user.id))
+    os.makedirs(user_folder, exist_ok=True)
+
+    # Generate a unique filename
+    stored_filename = f"{uuid.uuid4().hex}.pdf"
+    file_path = os.path.join(user_folder, stored_filename)
+
+    try:
+        # Save uploaded PDF
+        with open(file_path, "wb") as pdf_file:
+            pdf_file.write(content)
+
+        # Extract text and create chunks
+        result = process_pdf(
+            file_path=file_path,
+            filename=file.filename,
+            user_id=current_user.id
+        )
+
+        stored_chunks = add_chunks_to_vector_db(
+            result["chunks"]
+        )
+
+        return {
+            "message": "PDF uploaded and processed successfully",
+            "original_filename": file.filename,
+            "student_id": current_user.id,
+            "total_pages": result["total_pages"],
+            "total_chunks": result["total_chunks"],
+            "chunks_preview": result["chunks"][:3],
+            "stored_chunks": stored_chunks,
+        }
+
+    except Exception as error:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not process PDF: {str(error)}"
+        )
+
+    finally:
+        await file.close()
+
+
+
+class QuestionRequest(BaseModel):
+    question: str
+
+
+@app.post("/chat/ask")
+def ask_question(
+    data: QuestionRequest,
+    current_user: User = Depends(get_current_user)
+):
+    if not data.question.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty"
+        )
+
+    try:
+        result = answer_question(
+            question=data.question,
+            user_id=current_user.id
+        )
+
+        return result
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"AI processing failed: {str(error)}"
+        )
+
