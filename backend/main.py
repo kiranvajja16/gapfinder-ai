@@ -7,12 +7,26 @@ from ingestion import process_pdf
 from rag_engine import (
     add_chunks_to_vector_db,
     answer_question,
-    analyze_topic_coverage
+    analyze_topic_coverage,
+    generate_diagnostic_questions
 )
 from pydantic import BaseModel
 
+
+class QuizAnswerRequest(BaseModel):
+    question_id: int
+    selected_answer: str
+
+
 from database import Base, engine, get_db
-from models import User, Topic, DocumentTopicMapping
+from models import (
+    User,
+    Topic,
+    DocumentTopicMapping,
+    Quiz,
+    QuizQuestion,
+    QuizAnswer
+)
 from schemas import (
     RegisterRequest,
     LoginRequest,
@@ -442,3 +456,200 @@ def analyze_topic(
             status_code=500,
             detail=f"Topic analysis failed: {str(error)}"
         )
+
+
+# Request schema for generating a quiz
+class QuizGenerateRequest(BaseModel):
+    topic_id: int
+    number_of_questions: int = 5
+
+
+# Generate a diagnostic quiz
+@app.post("/quizzes/generate")
+def generate_quiz(
+    data: QuizGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if not 1 <= data.number_of_questions <= 10:
+        raise HTTPException(
+            status_code=400,
+            detail="Question count must be between 1 and 10"
+        )
+
+    # Find the student's topic
+    topic = db.query(Topic).filter(
+        Topic.id == data.topic_id,
+        Topic.user_id == current_user.id
+    ).first()
+
+    if not topic:
+        raise HTTPException(
+            status_code=404,
+            detail="Syllabus topic not found"
+        )
+
+    try:
+        # Generate questions using uploaded study materials
+        questions = generate_diagnostic_questions(
+            topic_name=topic.name,
+            subject=topic.subject,
+            user_id=current_user.id,
+            number_of_questions=data.number_of_questions
+        )
+
+        # Create quiz record
+        quiz = Quiz(
+            user_id=current_user.id,
+            subject=topic.subject,
+            title=f"{topic.name} Diagnostic Quiz"
+        )
+
+        db.add(quiz)
+        db.flush()
+
+        # Save questions in database
+        saved_questions = []
+
+        for item in questions:
+            question = QuizQuestion(
+                quiz_id=quiz.id,
+                topic_id=topic.id,
+                question_text=item["question"],
+                options=item["options"],
+                correct_answer=item["correct_answer"],
+                explanation=item["explanation"],
+                source_filename=item["source_filename"],
+                source_page=item["source_page"]
+            )
+
+            db.add(question)
+            saved_questions.append(question)
+
+        db.commit()
+
+        for question in saved_questions:
+            db.refresh(question)
+
+        # Never expose correct answers before submission
+        return {
+            "message": "Quiz generated successfully",
+            "quiz_id": quiz.id,
+            "subject": topic.subject,
+            "topic": topic.name,
+            "total_questions": len(saved_questions),
+            "questions": [
+                {
+                    "question_id": question.id,
+                    "question": question.question_text,
+                    "options": question.options,
+                    "source": {
+                        "filename": question.source_filename,
+                        "page": question.source_page
+                    }
+                }
+                for question in saved_questions
+            ]
+        }
+
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Quiz generation failed: {str(error)}"
+        )
+
+
+
+@app.post("/quizzes/{quiz_id}/submit")
+def submit_quiz_answer(
+    quiz_id: int,
+    data: QuizAnswerRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Find quiz belonging to the logged-in student
+    quiz = db.query(Quiz).filter(
+        Quiz.id == quiz_id,
+        Quiz.user_id == current_user.id
+    ).first()
+
+    if not quiz:
+        raise HTTPException(
+            status_code=404,
+            detail="Quiz not found"
+        )
+
+    # Find the question inside this quiz
+    question = db.query(QuizQuestion).filter(
+        QuizQuestion.id == data.question_id,
+        QuizQuestion.quiz_id == quiz_id
+    ).first()
+
+    if not question:
+        raise HTTPException(
+            status_code=404,
+            detail="Question not found in this quiz"
+        )
+
+    # Validate selected option
+    selected_answer = data.selected_answer.strip().upper()
+
+    if selected_answer not in ["A", "B", "C", "D"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Select a valid option: A, B, C, or D"
+        )
+
+    if selected_answer not in question.options:
+        raise HTTPException(
+            status_code=400,
+            detail="Selected option does not exist"
+        )
+
+    # Evaluate answer
+    is_correct = (
+        selected_answer == question.correct_answer.strip().upper()
+    )
+
+    try:
+        # Update an existing submission or create a new one
+        existing_answer = db.query(QuizAnswer).filter(
+            QuizAnswer.question_id == question.id,
+            QuizAnswer.user_id == current_user.id
+        ).first()
+
+        if existing_answer:
+            existing_answer.selected_answer = selected_answer
+            existing_answer.is_correct = int(is_correct)
+        else:
+            answer = QuizAnswer(
+                question_id=question.id,
+                user_id=current_user.id,
+                selected_answer=selected_answer,
+                is_correct=int(is_correct)
+            )
+            db.add(answer)
+
+        db.commit()
+
+        return {
+            "message": "Answer evaluated successfully",
+            "question_id": question.id,
+            "selected_answer": selected_answer,
+            "is_correct": is_correct,
+            "correct_answer": question.correct_answer,
+            "explanation": question.explanation,
+            "source": {
+                "filename": question.source_filename,
+                "page": question.source_page
+            }
+        }
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save quiz answer"
+        )
+

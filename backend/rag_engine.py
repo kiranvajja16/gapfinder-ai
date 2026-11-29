@@ -2,6 +2,7 @@
 import os
 import uuid
 import time
+import json
 
 import chromadb
 from dotenv import load_dotenv
@@ -14,7 +15,7 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 EMBEDDING_MODEL = "gemini-embedding-001"
-GENERATION_MODEL = "gemini-3.8-flash"
+GENERATION_MODEL = "gemini-3.8-flash-lite"
 
 # Persistent local ChromaDB storage
 CHROMA_PATH = os.path.join(
@@ -333,5 +334,121 @@ STUDY MATERIAL:
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
         raise RuntimeError(
             "AI returned an invalid topic coverage response."
+        )
+
+
+
+def generate_diagnostic_questions(
+    topic_name,
+    subject,
+    user_id,
+    number_of_questions=5
+):
+    """
+    Generate diagnostic MCQs using the student's
+    uploaded study materials.
+    """
+
+    chunks = retrieve_relevant_chunks(
+        question=f"{subject}: {topic_name}",
+        user_id=user_id,
+        top_k=8
+    )
+
+    if not chunks:
+        raise ValueError(
+            "No relevant study material found. Upload your notes first."
+        )
+
+    context = "\n\n".join([
+        f"Source: {chunk['filename']}, "
+        f"Page: {chunk['page_number']}\n{chunk['text']}"
+        for chunk in chunks
+    ])
+
+    prompt = f"""
+You are an educational diagnostic quiz generator.
+
+Create exactly {number_of_questions} multiple-choice
+questions using ONLY the provided study material.
+
+Subject: {subject}
+Topic: {topic_name}
+
+Return ONLY a valid JSON array.
+Do not include markdown code fences.
+
+Required JSON structure:
+[
+  {{
+    "question": "Question text",
+    "options": {{
+      "A": "Option one",
+      "B": "Option two",
+      "C": "Option three",
+      "D": "Option four"
+    }},
+    "correct_answer": "A",
+    "explanation": "Explain why the answer is correct.",
+    "source_filename": "filename.pdf",
+    "source_page": 1
+  }}
+]
+
+Rules:
+1. Generate exactly {number_of_questions} questions.
+2. Every question must have four options.
+3. Only one option must be correct.
+4. Questions must test understanding, not just memorization.
+5. Do not invent facts outside the supplied material.
+6. Include the correct source filename and page number.
+7. If a question cannot be supported by the material,
+   do not generate it.
+8. Return valid JSON only.
+
+STUDY MATERIAL:
+{context}
+"""
+
+    client = get_gemini_client()
+
+    response = client.models.generate_content(
+        model=GENERATION_MODEL,
+        contents=prompt
+    )
+
+    try:
+        questions = json.loads(response.text)
+
+        if not isinstance(questions, list):
+            raise ValueError("Expected a JSON array")
+
+        if len(questions) != number_of_questions:
+            raise ValueError("Incorrect number of questions")
+
+        for question in questions:
+            if not all(key in question for key in [
+                "question",
+                "options",
+                "correct_answer",
+                "explanation",
+                "source_filename",
+                "source_page"
+            ]):
+                raise ValueError("Missing question fields")
+
+            if set(question["options"].keys()) != {
+                "A", "B", "C", "D"
+            }:
+                raise ValueError("Each question needs four options")
+
+            if question["correct_answer"] not in ["A", "B", "C", "D"]:
+                raise ValueError("Invalid correct answer")
+
+        return questions
+
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        raise RuntimeError(
+            "Gemini returned invalid quiz data. Please try again."
         )
 

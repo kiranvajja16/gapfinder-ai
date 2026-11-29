@@ -6,7 +6,8 @@ from sqlalchemy import (
     DateTime,
     Float,
     Text,
-    ForeignKey
+    ForeignKey,
+    JSON
 )
 from sqlalchemy.sql import func
 
@@ -77,3 +78,85 @@ class DocumentTopicMapping(Base):
         DateTime(timezone=True),
         server_default=func.now()
     )
+
+
+# Diagnostic quiz model
+class Quiz(Base):
+    __tablename__ = "quizzes"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=False
+    )
+
+    subject = Column(String(150), nullable=False)
+    title = Column(String(255), nullable=False)
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+
+# Questions belonging to a quiz
+class QuizQuestion(Base):
+    __tablename__ = "quiz_questions"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    quiz_id = Column(
+        Integer,
+        ForeignKey("quizzes.id"),
+        nullable=False
+    )
+
+    topic_id = Column(
+        Integer,
+        ForeignKey("topics.id"),
+        nullable=True
+    )
+
+    question_text = Column(Text, nullable=False)
+
+    # Stores multiple-choice options
+    options = Column(JSON, nullable=False)
+
+    # Correct answer is stored privately
+    correct_answer = Column(String(500), nullable=False)
+
+    explanation = Column(Text, nullable=False)
+
+    source_filename = Column(String(255), nullable=True)
+    source_page = Column(Integer, nullable=True)
+
+
+# Student quiz answers
+class QuizAnswer(Base):
+    __tablename__ = "quiz_answers"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    question_id = Column(
+        Integer,
+        ForeignKey("quiz_questions.id"),
+        nullable=False
+    )
+
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=False
+    )
+
+    selected_answer = Column(String(500), nullable=False)
+
+    is_correct = Column(Integer, nullable=False)
+
+    submitted_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
