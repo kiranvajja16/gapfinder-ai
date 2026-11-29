@@ -855,3 +855,154 @@ def generate_revision_plan(
         "total_topics": len(revision_topics),
         "revision_plan": revision_topics
     }
+
+
+@app.get("/revision-plan/summary")
+def revision_plan_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    topics = db.query(Topic).filter(
+        Topic.user_id == current_user.id
+    ).all()
+
+    summary = {
+        "Weak": 0,
+        "Medium": 0,
+        "Strong": 0,
+        "Not Attempted": 0
+    }
+
+    for topic in topics:
+
+        questions = db.query(QuizQuestion).join(
+            Quiz, QuizQuestion.quiz_id == Quiz.id
+        ).filter(
+            Quiz.user_id == current_user.id,
+            QuizQuestion.topic_id == topic.id
+        ).all()
+
+        question_ids = [q.id for q in questions]
+
+        answers = []
+
+        if question_ids:
+            answers = db.query(QuizAnswer).filter(
+                QuizAnswer.user_id == current_user.id,
+                QuizAnswer.question_id.in_(question_ids)
+            ).all()
+
+        if not answers:
+            summary["Not Attempted"] += 1
+            continue
+
+        accuracy = (
+            sum(a.is_correct == 1 for a in answers)
+            / len(answers)
+        )
+
+        if accuracy < 0.50:
+            summary["Weak"] += 1
+        elif accuracy < 0.80:
+            summary["Medium"] += 1
+        else:
+            summary["Strong"] += 1
+
+    return {
+        "total_topics": len(topics),
+        "knowledge_summary": summary
+    }
+
+
+@app.get("/dashboard")
+def get_dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    topics = db.query(Topic).filter(
+        Topic.user_id == current_user.id
+    ).all()
+
+    total_quizzes = db.query(Quiz).filter(
+        Quiz.user_id == current_user.id
+    ).count()
+
+    total_questions = db.query(QuizQuestion).join(
+        Quiz, QuizQuestion.quiz_id == Quiz.id
+    ).filter(
+        Quiz.user_id == current_user.id
+    ).count()
+
+    total_answers = db.query(QuizAnswer).filter(
+        QuizAnswer.user_id == current_user.id
+    ).count()
+
+    correct_answers = db.query(QuizAnswer).filter(
+        QuizAnswer.user_id == current_user.id,
+        QuizAnswer.is_correct == 1
+    ).count()
+
+    accuracy = (
+        round((correct_answers / total_answers) * 100, 2)
+        if total_answers else 0
+    )
+
+    weak_topics = 0
+    medium_topics = 0
+    strong_topics = 0
+    unattempted_topics = 0
+
+    for topic in topics:
+
+        questions = db.query(QuizQuestion).join(
+            Quiz, QuizQuestion.quiz_id == Quiz.id
+        ).filter(
+            Quiz.user_id == current_user.id,
+            QuizQuestion.topic_id == topic.id
+        ).all()
+
+        ids = [q.id for q in questions]
+
+        answers = []
+
+        if ids:
+            answers = db.query(QuizAnswer).filter(
+                QuizAnswer.user_id == current_user.id,
+                QuizAnswer.question_id.in_(ids)
+            ).all()
+
+        if not answers:
+            unattempted_topics += 1
+            continue
+
+        score = sum(
+            a.is_correct == 1 for a in answers
+        ) / len(answers)
+
+        if score < 0.50:
+            weak_topics += 1
+        elif score < 0.80:
+            medium_topics += 1
+        else:
+            strong_topics += 1
+
+    return {
+        "student": {
+            "name": current_user.name,
+            "email": current_user.email
+        },
+        "statistics": {
+            "total_topics": len(topics),
+            "total_quizzes": total_quizzes,
+            "total_questions": total_questions,
+            "attempted_questions": total_answers,
+            "correct_answers": correct_answers,
+            "overall_accuracy": accuracy
+        },
+        "knowledge_gaps": {
+            "weak_topics": weak_topics,
+            "medium_topics": medium_topics,
+            "strong_topics": strong_topics,
+            "unattempted_topics": unattempted_topics
+        }
+    }
