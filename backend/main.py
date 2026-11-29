@@ -470,7 +470,12 @@ def analyze_topic(
         }
 
     except Exception as error:
+        import traceback
+
+        traceback.print_exc()
+
         db.rollback()
+
         raise HTTPException(
             status_code=500,
             detail=f"Topic analysis failed: {str(error)}"

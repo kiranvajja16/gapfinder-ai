@@ -15,7 +15,7 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 EMBEDDING_MODEL = "gemini-embedding-001"
-GENERATION_MODEL = "gemini-3.8-flash-lite"
+GENERATION_MODEL = "gemini-3.5-flash-lite"
 
 # Persistent local ChromaDB storage
 CHROMA_PATH = os.path.join(
@@ -305,15 +305,25 @@ STUDY MATERIAL:
 
     client = get_gemini_client()
 
+    
     response = client.models.generate_content(
         model=GENERATION_MODEL,
-        contents=prompt
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json"
+        )
     )
 
-    import json
+    response_text = (response.text or "").strip()
+
+    if not response_text:
+        raise RuntimeError(
+            "Gemini returned an empty response. "
+            "Please check the Gemini API response."
+        )
 
     try:
-        result = json.loads(response.text)
+        result = json.loads(response_text)
 
         valid_statuses = [
             "covered",
@@ -331,9 +341,10 @@ STUDY MATERIAL:
 
         return result
 
-    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
         raise RuntimeError(
-            "AI returned an invalid topic coverage response."
+            f"AI returned invalid topic coverage JSON: {str(error)}. "
+            f"Response: {response_text[:500]}"
         )
 
 
