@@ -3,6 +3,7 @@ import uuid
 
 from fastapi import UploadFile, File,FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from fastapi.middleware.cors import CORSMiddleware
 from ingestion import process_pdf
 from rag_engine import (
     add_chunks_to_vector_db,
