@@ -18,6 +18,11 @@ class QuizAnswerRequest(BaseModel):
     selected_answer: str
 
 
+class RevisionPlanRequest(BaseModel):
+    study_time_minutes: int = 120
+
+
+
 from database import Base, engine, get_db
 from models import (
     User,
@@ -734,3 +739,119 @@ def get_topic_performance(
         "topic_performance": performance
     }
 
+
+@app.post("/revision-plan/generate")
+def generate_revision_plan(
+    data: RevisionPlanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if not 15 <= data.study_time_minutes <= 1440:
+        raise HTTPException(
+            status_code=400,
+            detail="Study time must be between 15 and 1440 minutes"
+        )
+
+    topics = db.query(Topic).filter(
+        Topic.user_id == current_user.id
+    ).all()
+
+    if not topics:
+        raise HTTPException(
+            status_code=404,
+            detail="No syllabus topics found. Add topics first."
+        )
+
+    revision_topics = []
+
+    for topic in topics:
+
+        # Find quiz questions for this topic
+        questions = db.query(QuizQuestion).join(
+            Quiz, QuizQuestion.quiz_id == Quiz.id
+        ).filter(
+            Quiz.user_id == current_user.id,
+            QuizQuestion.topic_id == topic.id
+        ).all()
+
+        question_ids = [q.id for q in questions]
+
+        answers = []
+
+        if question_ids:
+            answers = db.query(QuizAnswer).filter(
+                QuizAnswer.user_id == current_user.id,
+                QuizAnswer.question_id.in_(question_ids)
+            ).all()
+
+        attempted = len(answers)
+
+        correct = sum(
+            1 for answer in answers
+            if answer.is_correct == 1
+        )
+
+        accuracy = (
+            correct / attempted
+            if attempted > 0 else 0
+        )
+
+        # Calculate priority using exam weightage
+        priority_score = (
+            (1 - accuracy) * topic.exam_weightage
+        )
+
+        if attempted == 0:
+            knowledge_level = "Not Attempted"
+            recommendation = "Study this topic and attempt a diagnostic quiz."
+        elif accuracy < 0.50:
+            knowledge_level = "Weak"
+            recommendation = "Relearn the fundamentals and practice questions."
+        elif accuracy < 0.80:
+            knowledge_level = "Medium"
+            recommendation = "Revise important concepts and solve practice questions."
+        else:
+            knowledge_level = "Strong"
+            recommendation = "Maintain your understanding with quick revision."
+
+        revision_topics.append({
+            "topic_id": topic.id,
+            "topic": topic.name,
+            "subject": topic.subject,
+            "accuracy": round(accuracy * 100, 2),
+            "exam_weightage": topic.exam_weightage,
+            "knowledge_level": knowledge_level,
+            "priority_score": round(priority_score, 2),
+            "recommendation": recommendation
+        })
+
+    # Highest priority topics come first
+    revision_topics.sort(
+        key=lambda item: item["priority_score"],
+        reverse=True
+    )
+
+    total_priority = sum(
+        item["priority_score"]
+        for item in revision_topics
+    )
+
+    # Allocate available study time proportionally
+    for item in revision_topics:
+        if total_priority > 0:
+            allocated_minutes = round(
+                data.study_time_minutes
+                * item["priority_score"]
+                / total_priority
+            )
+        else:
+            allocated_minutes = 0
+
+        item["allocated_minutes"] = allocated_minutes
+
+    return {
+        "message": "Personalized revision plan generated successfully",
+        "total_study_time_minutes": data.study_time_minutes,
+        "total_topics": len(revision_topics),
+        "revision_plan": revision_topics
+    }
