@@ -653,3 +653,84 @@ def submit_quiz_answer(
             detail="Could not save quiz answer"
         )
 
+
+@app.get("/analytics/topic-performance")
+def get_topic_performance(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Get all topics belonging to this student
+    topics = db.query(Topic).filter(
+        Topic.user_id == current_user.id
+    ).all()
+
+    performance = []
+
+    for topic in topics:
+
+        # Get all quiz questions associated with this topic
+        questions = db.query(QuizQuestion).join(
+            Quiz, QuizQuestion.quiz_id == Quiz.id
+        ).filter(
+            Quiz.user_id == current_user.id,
+            QuizQuestion.topic_id == topic.id
+        ).all()
+
+        total_questions = len(questions)
+
+        if total_questions == 0:
+            performance.append({
+                "topic_id": topic.id,
+                "topic": topic.name,
+                "subject": topic.subject,
+                "total_questions": 0,
+                "attempted": 0,
+                "correct": 0,
+                "accuracy": 0,
+                "knowledge_level": "Not Attempted"
+            })
+            continue
+
+        question_ids = [q.id for q in questions]
+
+        # Get the student's submitted answers
+        answers = db.query(QuizAnswer).filter(
+            QuizAnswer.user_id == current_user.id,
+            QuizAnswer.question_id.in_(question_ids)
+        ).all()
+
+        attempted = len(answers)
+        correct = sum(
+            1 for answer in answers if answer.is_correct == 1
+        )
+
+        accuracy = (
+            round((correct / attempted) * 100, 2)
+            if attempted > 0 else 0
+        )
+
+        if attempted == 0:
+            knowledge_level = "Not Attempted"
+        elif accuracy < 50:
+            knowledge_level = "Weak"
+        elif accuracy < 80:
+            knowledge_level = "Medium"
+        else:
+            knowledge_level = "Strong"
+
+        performance.append({
+            "topic_id": topic.id,
+            "topic": topic.name,
+            "subject": topic.subject,
+            "total_questions": total_questions,
+            "attempted": attempted,
+            "correct": correct,
+            "accuracy": accuracy,
+            "knowledge_level": knowledge_level
+        })
+
+    return {
+        "total_topics": len(topics),
+        "topic_performance": performance
+    }
+
