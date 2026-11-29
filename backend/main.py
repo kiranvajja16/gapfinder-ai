@@ -4,11 +4,15 @@ import uuid
 from fastapi import UploadFile, File,FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from ingestion import process_pdf
-from rag_engine import add_chunks_to_vector_db, answer_question
+from rag_engine import (
+    add_chunks_to_vector_db,
+    answer_question,
+    analyze_topic_coverage
+)
 from pydantic import BaseModel
 
 from database import Base, engine, get_db
-from models import User
+from models import User, Topic, DocumentTopicMapping
 from schemas import (
     RegisterRequest,
     LoginRequest,
@@ -223,3 +227,218 @@ def ask_question(
             detail=f"AI processing failed: {str(error)}"
         )
 
+
+# Request schema for creating syllabus topics
+class TopicCreate(BaseModel):
+    subject: str
+    name: str
+    description: str | None = None
+    exam_weightage: float = 0.0
+
+
+# Create a syllabus topic
+@app.post("/topics")
+def create_topic(
+    data: TopicCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if not data.subject.strip() or not data.name.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Subject and topic name are required"
+        )
+
+    if not 0 <= data.exam_weightage <= 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Exam weightage must be between 0 and 100"
+        )
+
+    topic = Topic(
+        user_id=current_user.id,
+        subject=data.subject.strip(),
+        name=data.name.strip(),
+        description=data.description,
+        exam_weightage=data.exam_weightage
+    )
+
+    db.add(topic)
+    db.commit()
+    db.refresh(topic)
+
+    return {
+        "message": "Topic created successfully",
+        "topic": {
+            "id": topic.id,
+            "subject": topic.subject,
+            "name": topic.name,
+            "description": topic.description,
+            "exam_weightage": topic.exam_weightage
+        }
+    }
+
+
+# Get topics belonging to the logged-in student
+@app.get("/topics")
+def get_topics(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    topics = db.query(Topic).filter(
+        Topic.user_id == current_user.id
+    ).all()
+
+    return {
+        "total_topics": len(topics),
+        "topics": topics
+    }
+
+
+
+# Request schema for document-topic mapping
+class TopicMappingRequest(BaseModel):
+    topic_id: int
+    document_name: str
+    coverage_status: str
+    confidence_score: float = 0.0
+
+
+# Create document-topic mapping
+@app.post("/topic-mappings")
+def create_topic_mapping(
+    data: TopicMappingRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if data.coverage_status not in [
+        "covered",
+        "partially_covered",
+        "not_found"
+    ]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid coverage status"
+        )
+
+    if not 0 <= data.confidence_score <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Confidence score must be between 0 and 1"
+        )
+
+    topic = db.query(Topic).filter(
+        Topic.id == data.topic_id,
+        Topic.user_id == current_user.id
+    ).first()
+
+    if not topic:
+        raise HTTPException(
+            status_code=404,
+            detail="Topic not found"
+        )
+
+    mapping = DocumentTopicMapping(
+        user_id=current_user.id,
+        topic_id=data.topic_id,
+        document_name=data.document_name,
+        coverage_status=data.coverage_status,
+        confidence_score=data.confidence_score
+    )
+
+    db.add(mapping)
+    db.commit()
+    db.refresh(mapping)
+
+    return {
+        "message": "Topic mapping created successfully",
+        "mapping_id": mapping.id,
+        "topic": topic.name,
+        "document": mapping.document_name,
+        "coverage_status": mapping.coverage_status,
+        "confidence_score": mapping.confidence_score
+    }
+
+
+# Get document-topic mappings for the logged-in student
+@app.get("/topic-mappings")
+def get_topic_mappings(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    mappings = db.query(DocumentTopicMapping).filter(
+        DocumentTopicMapping.user_id == current_user.id
+    ).all()
+
+    return {
+        "total_mappings": len(mappings),
+        "mappings": [
+            {
+                "id": mapping.id,
+                "topic_id": mapping.topic_id,
+                "document_name": mapping.document_name,
+                "coverage_status": mapping.coverage_status,
+                "confidence_score": mapping.confidence_score
+            }
+            for mapping in mappings
+        ]
+    }
+
+
+
+# Automatically analyze syllabus topic coverage using AI
+@app.post("/topics/{topic_id}/analyze")
+def analyze_topic(
+    topic_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Find the topic belonging to the logged-in student
+    topic = db.query(Topic).filter(
+        Topic.id == topic_id,
+        Topic.user_id == current_user.id
+    ).first()
+
+    if not topic:
+        raise HTTPException(
+            status_code=404,
+            detail="Topic not found"
+        )
+
+    try:
+        # Ask AI to analyze uploaded study materials
+        result = analyze_topic_coverage(
+            topic_name=topic.name,
+            subject=topic.subject,
+            user_id=current_user.id
+        )
+
+        # Save the analysis in the database
+        mapping = DocumentTopicMapping(
+            user_id=current_user.id,
+            topic_id=topic.id,
+            document_name="Uploaded study materials",
+            coverage_status=result["coverage_status"],
+            confidence_score=result["confidence_score"]
+        )
+
+        db.add(mapping)
+        db.commit()
+        db.refresh(mapping)
+
+        return {
+            "message": "Topic analysis completed successfully",
+            "topic": topic.name,
+            "subject": topic.subject,
+            "coverage_status": result["coverage_status"],
+            "confidence_score": result["confidence_score"],
+            "evidence": result["evidence"],
+            "mapping_id": mapping.id
+        }
+
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Topic analysis failed: {str(error)}"
+        )
