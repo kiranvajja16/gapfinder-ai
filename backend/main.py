@@ -22,6 +22,9 @@ class RevisionPlanRequest(BaseModel):
     study_time_minutes: int = 120
 
 
+class ChatRequest(BaseModel):
+    question: str
+
 
 from database import Base, engine, get_db
 from models import (
@@ -1006,3 +1009,72 @@ def get_dashboard(
             "unattempted_topics": unattempted_topics
         }
     }
+
+
+@app.get("/documents")
+def list_documents(
+    current_user: User = Depends(get_current_user)
+):
+    from rag_engine import collection
+
+    results = collection.get(
+        where={"user_id": str(current_user.id)},
+        include=["metadatas"]
+    )
+
+    documents = {}
+
+    for metadata in results.get("metadatas", []):
+        filename = metadata["filename"]
+
+        if filename not in documents:
+            documents[filename] = {
+                "filename": filename,
+                "total_chunks": 0,
+                "pages": set()
+            }
+
+        documents[filename]["total_chunks"] += 1
+        documents[filename]["pages"].add(
+            metadata["page_number"]
+        )
+
+    return {
+        "total_documents": len(documents),
+        "documents": [
+            {
+                "filename": item["filename"],
+                "total_chunks": item["total_chunks"],
+                "total_pages": len(item["pages"])
+            }
+            for item in documents.values()
+        ]
+    }
+
+
+
+
+@app.post("/chat/ask")
+def chat_with_study_material(
+    data: ChatRequest,
+    current_user: User = Depends(get_current_user)
+):
+    if not data.question.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty"
+        )
+
+    try:
+        result = answer_question(
+            question=data.question,
+            user_id=current_user.id
+        )
+
+        return result
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not generate an answer. Please try again."
+        )
