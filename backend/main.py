@@ -1053,28 +1053,3 @@ def list_documents(
 
 
 
-
-@app.post("/chat/ask")
-def chat_with_study_material(
-    data: ChatRequest,
-    current_user: User = Depends(get_current_user)
-):
-    if not data.question.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Question cannot be empty"
-        )
-
-    try:
-        result = answer_question(
-            question=data.question,
-            user_id=current_user.id
-        )
-
-        return result
-
-    except Exception:
-        raise HTTPException(
-            status_code=500,
-            detail="Could not generate an answer. Please try again."
-        )
